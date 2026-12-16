@@ -1,14 +1,14 @@
 #include "EventSim.hpp"
 #include <cstdio>
 
-//prints a net name without the "$out" the parser adds to output probes
+// Prints a net name without the "$out" suffix added by Parser to output probes.
 static void printNetName(const char* name) {
     for (int i = 0; name[i] != '\0' && name[i] != '$'; i++)
         putchar(name[i]);
 }
 
 int eventQueueCapacity(const Graph& g, int numStim) {
-    int cap = numStim;
+    int cap = numStim + 16;
     for (int i = 0; i < g.numGates(); i++)
         cap += g.gate(i).delay + 1;
     return cap;
@@ -19,9 +19,14 @@ EventSim::EventSim(const Graph& graph)
     projected.resize(g.numGates(), 'X');
 }
 
-bool EventSim::run(const DynArray<StimEvent>& stim, int maxEvents) {
-    //start clean so run() can be called again
-    state.reset();
+template <class Q>
+bool EventSim::runWithQueue(Q& q,
+                            const DynArray<StimEvent>& stim,
+                            int maxEvents,
+                            const DynArray<InitVal>* inits) {
+    // Start clean with every net 'X' so DFF power-on initialization generates
+    // proper t=0 transitions and settles downstream combinational gates.
+    state.reset(false);
     scheduled.clear();
     affected.clear();
     log.clear();
@@ -31,19 +36,36 @@ bool EventSim::run(const DynArray<StimEvent>& stim, int maxEvents) {
     lastTime = 0;
     peakSize = 0;
 
-    //the queue is made here since its capacity depends on the stimulus
-    lastCapacity = eventQueueCapacity(g, stim.size());
-    EventQueue q(lastCapacity);
+    // Determine initial states for DFFs (default power-on reset '0', overridden by INIT).
+    DynArray<char> dffInit;
+    dffInit.resize(g.numGates(), 0);
+    for (int i = 0; i < g.numGates(); i++) {
+        if (g.gate(i).type == GATE_DFF)
+            dffInit[i] = '0';
+    }
+    if (inits != nullptr) {
+        for (int i = 0; i < inits->size(); i++) {
+            int gid = (*inits)[i].gate;
+            if (gid >= 0 && gid < g.numGates() && g.gate(gid).type == GATE_DFF)
+                dffInit[gid] = (*inits)[i].val;
+        }
+    }
+    for (int i = 0; i < g.numGates(); i++) {
+        if (dffInit[i] == '0' || dffInit[i] == '1') {
+            q.push(0, i, dffInit[i]);
+            projected[i] = dffInit[i];
+        }
+    }
 
-    //every input change becomes an event, fifo keeps the file order for equal times
+    // Enqueue every stimulus event; FIFO preserves file order for equal timestamps.
     for (int i = 0; i < stim.size(); i++)
         q.push(stim[i].time, stim[i].gate, stim[i].val);
     peakSize = q.size();
 
     while (!q.isEmpty()) {
-        int t = q.nextTime(); //current time step
+        int t = q.nextTime();
 
-        //step 1: apply every event at time t
+        // Step 1: apply every event due at timestamp t.
         while (!q.isEmpty() && q.nextTime() == t) {
             Event e = q.pop();
             processed++;
@@ -53,52 +75,84 @@ bool EventSim::run(const DynArray<StimEvent>& stim, int maxEvents) {
             }
 
             int net = e.getNetId();
-            if (state.value[net] == e.getVal())
-                continue; //no change so nothing downstream changes
+            char oldVal = state.value[net];
+            char newVal = e.getVal();
+            if (oldVal == newVal)
+                continue; // no actual transition -> nothing downstream changes
 
-            state.value[net] = e.getVal();
-            log.push_back(ValueChange(t, net, e.getVal()));
+            state.value[net] = newVal;
+            log.push_back(ValueChange(t, net, newVal));
             lastTime = t;
 
-            //mark every gate this net feeds, insert() returns false if it was already marked
+            // Mark every gate fed by this net (deduplicated via GateHashSet).
+            // For DFFs, only a rising edge (0 -> 1) on pin 1 (CLK) triggers sampling.
             const Gate& driver = g.gate(net);
             for (int k = 0; k < driver.fanout.size(); k++) {
-                int to = g.edge(driver.fanout[k]).to;
-                if (scheduled.insert(to))
-                    affected.push_back(to);
+                const Edge& edge = g.edge(driver.fanout[k]);
+                int to = edge.to;
+                if (g.gate(to).type == GATE_DFF) {
+                    if (edge.pin == 1 && oldVal == '0' && newVal == '1') {
+                        if (scheduled.insert(to))
+                            affected.push_back(to);
+                    }
+                } else {
+                    if (scheduled.insert(to))
+                        affected.push_back(to);
+                }
             }
         }
 
-        //step 2: evaluate each marked gate once
+        // Step 2: evaluate each marked gate once and schedule its output at t + delay.
         for (int j = 0; j < affected.size(); j++) {
             int id = affected[j];
-            if (g.gate(id).type == GATE_DFF)
-                continue; //sequential logic comes in the final milestone
+            char newVal = (g.gate(id).type == GATE_DFF)
+                              ? state.evaluateDFF(id)
+                              : state.evaluate(id);
 
-            char newVal = state.evaluate(id);
-
-            //only push if its different from what the gate is already going to become
+            // Schedule only if different from the gate's latest projected value.
             if (newVal != projected[id]) {
                 if (!q.push(t + g.gate(id).delay, id, newVal))
-                    return false; //queue full, error already printed
+                    return false;
                 projected[id] = newVal;
             }
         }
         if (q.size() > peakSize)
             peakSize = q.size();
 
-        //ready for the next time step
         affected.clear();
         scheduled.clear();
     }
     return true;
 }
 
+bool EventSim::run(const DynArray<StimEvent>& stim,
+                   int maxEvents,
+                   QueueKind kind,
+                   const DynArray<InitVal>* inits) {
+    if (kind == QUEUE_TIMING_WHEEL) {
+        int maxDelay = 0;
+        for (int i = 0; i < g.numGates(); i++) {
+            if (g.gate(i).delay > maxDelay)
+                maxDelay = g.gate(i).delay;
+        }
+        int wheelHint = maxDelay * 4;
+        if (wheelHint < 256) wheelHint = 256;
+        TimingWheel wheel(wheelHint);
+        lastCapacity = wheel.capacity();
+        return runWithQueue(wheel, stim, maxEvents, inits);
+    }
+
+    lastCapacity = eventQueueCapacity(g, stim.size());
+    EventQueue heap(lastCapacity);
+    return runWithQueue(heap, stim, maxEvents, inits);
+}
+
 char EventSim::valueAt(int gate, int time) const {
-    char v = 'X'; //every net starts unknown
-    for (int i = 0; i < log.size() && log[i].getTime() <= time; i++)
+    char v = 'X'; // every net starts unknown
+    for (int i = 0; i < log.size() && log[i].getTime() <= time; i++) {
         if (log[i].getGate() == gate)
             v = log[i].getVal();
+    }
     return v;
 }
 
@@ -114,18 +168,3 @@ void EventSim::print() const {
         printf("\t%c\n", log[i].getVal());
     }
 }
-
-//design decisions:
-//all events of a time step are applied before evaluating, so a gate with two changing inputs sees both and is evaluated once
-//the hash set checks "already marked?" in O(1) but cant be looped over, so marked gates also go in the affected list
-//projected is compared instead of the current value because older events for the gate may still be waiting
-//transport delay: every scheduled change happens, so glitches show in the waveform
-//zero delay gates push events at the same t, they are handled in another round with the same t
-//the queue has a fixed capacity worked out before the run, so it never grows
-//changes go in a log instead of straight to the VCD, so the sim doesnt depend on the output format
-//maxEvents stops a bad circuit from running forever
-
-//complexity:
-//each event is one push and one pop, O(log k), so O(k log k) for k events
-//hash set insert O(1) average, valueAt O(changes)
-//space O(V + capacity + changes)

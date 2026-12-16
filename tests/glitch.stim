@@ -1,0 +1,7 @@
+# Settle with a=1, b=1, c=1, then drop a -> static-1 glitch on y (width 3)
+# Then raise a -> static-0 glitch on z (width 3)
+0  a 1
+0  b 1
+0  c 1
+20 a 0
+40 a 1

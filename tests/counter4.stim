@@ -1,0 +1,2 @@
+# 16 clock cycles of period 20 -> counts 0..15 and wraps back to 0
+CLOCK clk 20 16

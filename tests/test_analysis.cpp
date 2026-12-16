@@ -1,5 +1,6 @@
-// tests/test_analysis.cpp -- Person 4: tests for TimingAnalyzer and VCDWriter
+// tests/test_analysis.cpp -- tests for GraphAlgos, TimingAnalyzer, and VCDWriter
 #include "Parser.hpp"
+#include "GraphAlgos.hpp"
 #include "TimingAnalyzer.hpp"
 #include "VCDWriter.hpp"
 #include <cstdio>
@@ -15,14 +16,50 @@ static void testFullAdder(const char* dir) {
     CHECK(p.load(file));
     TimingAnalyzer ta;
     CHECK(ta.analyze(p.g));
-    // a/b -> x1 (2) -> sum (2) -> sum$out (0)   = 4 ; x1 -> a2 (1) -> cout (1) = 4 as well
+    // a/b -> x1 (2) -> sum (2) -> sum$out (0) = 4
     CHECK(ta.criticalDelay() == 4);
+    CHECK(ta.criticalEndDff() == INVALID);
     DynArray<int> path;
     ta.criticalPath(path);
     CHECK(path.size() >= 3);
     CHECK(p.g.gate(path[0]).type == GATE_INPUT);
     CHECK(p.g.gate(path.back()).type == GATE_OUTPUT);
     CHECK(ta.topoOrder().size() == p.g.numGates());
+
+    // Direct GraphAlgos::levelize() check
+    DynArray<int> order, levels;
+    CHECK(levelize(p.g, order, levels));
+    CHECK(order.size() == p.g.numGates());
+    CHECK(levels.size() == p.g.numGates());
+    CHECK(levels[p.findNet("a")] == 0);
+    CHECK(levels[p.findNet("x1")] == 1);
+    CHECK(levels[p.findNet("sum")] == 2);
+
+    // Acyclic circuit must not report a loop
+    DynArray<int> cyc;
+    CHECK(!findLoop(p.g, cyc));
+    CHECK(cyc.empty());
+}
+
+static void testSequentialTiming(const char* dir) {
+    char file[256];
+    snprintf(file, sizeof file, "%s/counter.net", dir);
+    Parser p1;
+    CHECK(p1.load(file));
+    TimingAnalyzer ta1;
+    CHECK(ta1.analyze(p1.g));
+    // Register-to-register path: q(1) -> nq(2) -> q.D(2)
+    CHECK(ta1.criticalDelay() == 2);
+    CHECK(ta1.criticalEndDff() == p1.findNet("q"));
+
+    snprintf(file, sizeof file, "%s/counter4.net", dir);
+    Parser p4;
+    CHECK(p4.load(file));
+    TimingAnalyzer ta4;
+    CHECK(ta4.analyze(p4.g));
+    // Register-to-register path: q0(1) -> c1(2) -> c2(3) -> d3(4) -> q3.D(4)
+    CHECK(ta4.criticalDelay() == 4);
+    CHECK(ta4.criticalEndDff() == p4.findNet("q3"));
 }
 
 static void testChain() {          // in -> NOT(3) -> NOT(5) -> out : delay 8
@@ -49,6 +86,11 @@ static void testLoop() {           // two NANDs cross-coupled -> loop
     TimingAnalyzer ta;
     CHECK(!ta.analyze(g));
     CHECK(ta.loopGates().size() == 2);
+
+    // GraphAlgos::findLoop() must identify the exact 2-gate cycle {n1, n2}
+    DynArray<int> cyc;
+    CHECK(findLoop(g, cyc));
+    CHECK(cyc.size() == 2);
 }
 
 static void testVcd() {
@@ -77,7 +119,9 @@ static void testVcd() {
 }
 
 int main(int argc, char** argv) {
-    testFullAdder(argc > 1 ? argv[1] : "tests");
+    const char* dir = argc > 1 ? argv[1] : "tests";
+    testFullAdder(dir);
+    testSequentialTiming(dir);
     testChain();
     testLoop();
     testVcd();

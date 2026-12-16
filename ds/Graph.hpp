@@ -12,7 +12,8 @@ enum GateType {
     GATE_OR,
     GATE_XOR,
     GATE_NAND,
-    GATE_DFF      //D flip-flop: pin 0 = D, pin 1 = CLK
+    GATE_DFF,     //D flip-flop: pin 0 = D, pin 1 = CLK
+    GATE_TRIBUF   //tri-state buffer: pin 0 = DATA, pin 1 = EN
 };
 
 const int MAX_NAME_LEN = 32;  //instead of using string we set a limit to charactar array
@@ -21,7 +22,9 @@ const int INVALID = -1;   //returned when an operation fails
 //free helper functions about gate types
 const char* gateTypeName(GateType t);   //printable name
 bool isSequential(GateType t);          //true for state-holding gates (DFF)
-int  numInputPins(GateType t);          //how many input pins the type has
+bool isVariadicGate(GateType t);        //true for gates accepting >= 2 inputs (AND/OR/XOR/NAND)
+int  numInputPins(GateType t);          //default/minimum number of input pins the type has
+bool isValidPin(GateType t, int pin);   //true if pin index is legal for this gate type
 
 //one wire, example: Wire A -> AND  :  Edge { from = 0, to = 2, pin = 0 }
 class Edge {

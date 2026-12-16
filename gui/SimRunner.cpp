@@ -5,6 +5,9 @@
 #include "TimingAnalyzer.hpp"
 #include "EventSim.hpp"
 #include "LevelizedSim.hpp"
+#include "GlitchDetector.hpp"
+#include "FaultSim.hpp"
+#include "VCDWriter.hpp"
 #ifdef HAVE_GRAPHALGOS
 #include "GraphAlgos.hpp"
 #endif
@@ -12,13 +15,13 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QStringList>
+#include <QtGlobal>
 
 #include <cstdio>
 #include <memory>
 #include <unistd.h>
 
-// The Parser and SimParser report errors with fprintf(stderr, ...). To show them
-// in the GUI we point stderr at a temp file while they run, then read it back.
+// Captures stderr output from Parser/SimParser into a temp file for display in the GUI.
 class StderrCapture {
 public:
     explicit StderrCapture(const QString& path) : path_(path), saved_(-1) {
@@ -58,14 +61,10 @@ static QString gateName(const Graph& g, int id) {
     return QString::fromLatin1(g.gate(id).name);
 }
 
-// Copies the graph into plain Qt data for the schematic: gates with their logic
-// level (from levelize() when available), wires, critical path and loop marks.
-// ta/path may be null (loop case). loopIds lists the gates on a loop, in order.
 static void fillGraphData(RunResult& r, const Graph& g, const TimingAnalyzer* ta,
                           const DynArray<int>* path, const QVector<int>& loopIds) {
     const int n = g.numGates();
 
-    // logic level of every gate = column in the schematic
     QVector<int> level(n, 0);
     bool done = false;
 #ifdef HAVE_GRAPHALGOS
@@ -77,7 +76,7 @@ static void fillGraphData(RunResult& r, const Graph& g, const TimingAnalyzer* ta
         }
     }
 #endif
-    if (!done) {   // no GraphAlgos, or a loop: longest-path relaxation, bounded by n rounds
+    if (!done) {
         for (int it = 0; it < n; it++) {
             bool changed = false;
             for (int e = 0; e < g.numEdges(); e++) {
@@ -97,6 +96,8 @@ static void fillGraphData(RunResult& r, const Graph& g, const TimingAnalyzer* ta
         for (int i = 0; i < path->size(); i++) posInPath[(*path)[i]] = i;
     for (int i = 0; i < loopIds.size(); i++) posInLoop[loopIds[i]] = i;
 
+    const int endDff = (ta && ta->criticalEndDff() != INVALID) ? ta->criticalEndDff() : -1;
+
     r.nodes.resize(n);
     for (int id = 0; id < n; id++) {
         const Gate& gt = g.gate(id);
@@ -108,7 +109,7 @@ static void fillGraphData(RunResult& r, const Graph& g, const TimingAnalyzer* ta
         s.delay = gt.delay;
         s.level = level[id];
         s.arrival = ta ? ta->arrival(id) : -1;
-        s.onCritical = posInPath[id] >= 0;
+        s.onCritical = (posInPath[id] >= 0) || (id == endDff);
         s.onLoop = posInLoop[id] >= 0;
     }
 
@@ -119,14 +120,20 @@ static void fillGraphData(RunResult& r, const Graph& g, const TimingAnalyzer* ta
         se.from = ed.from;
         se.to = ed.to;
         se.pin = ed.pin;
-        se.critical = posInPath[ed.from] >= 0 && posInPath[ed.to] == posInPath[ed.from] + 1;
+        bool regEndEdge = (endDff >= 0 && path && !path->empty() &&
+                           ed.from == (*path)[path->size() - 1] &&
+                           ed.to == endDff && ed.pin == 0);
+        se.critical = regEndEdge ||
+                      (posInPath[ed.from] >= 0 && posInPath[ed.to] == posInPath[ed.from] + 1);
         se.loop = !loopIds.isEmpty() && posInLoop[ed.from] >= 0 && posInLoop[ed.to] >= 0 &&
                   posInLoop[ed.to] == (posInLoop[ed.from] + 1) % loopIds.size();
     }
 }
 
-RunResult runSimulation(const QString& netText, const QString& stimText) {
+RunResult runSimulation(const QString& netText, const QString& stimText,
+                        const RunOptions& opts) {
     RunResult r;
+    r.usedTimingWheel = opts.useTimingWheel;
 
     QTemporaryDir dir;
     if (!dir.isValid()) {
@@ -145,7 +152,7 @@ RunResult runSimulation(const QString& netText, const QString& stimText) {
         return s.trimmed();
     };
 
-    // 1. netlist
+    // 1. Netlist
     std::unique_ptr<Parser> p(new Parser());
     bool loaded = false;
     {
@@ -155,13 +162,15 @@ RunResult runSimulation(const QString& netText, const QString& stimText) {
     }
     if (!loaded) return r;
     const Graph& g = p->g;
+    r.numGates = g.numGates();
+    r.numWires = g.numEdges();
 
     QStringList rep;
     rep << QString("Netlist: %1 gates, %2 wires, %3 inputs, %4 outputs")
                .arg(g.numGates()).arg(g.numEdges())
                .arg(p->inputs.size()).arg(p->outputs.size());
 
-    // 2. loop check + static timing analysis
+    // 2. Loop check + static timing analysis
     TimingAnalyzer ta;
     if (!ta.analyze(g)) {
         QStringList names;
@@ -187,25 +196,30 @@ RunResult runSimulation(const QString& netText, const QString& stimText) {
             r.errors = "error: combinational loop detected. Gates involved or downstream: "
                        + names.join(" ");
         }
-        fillGraphData(r, g, nullptr, nullptr, loopIds);   // schematic shows the loop in red
+        fillGraphData(r, g, nullptr, nullptr, loopIds);
         return r;
     }
     rep << "Loop check: no combinational loops";
 
     DynArray<int> path;
     ta.criticalPath(path);
+    r.criticalDelay = ta.criticalDelay();
+    r.criticalIsRegToReg = (ta.criticalEndDff() != INVALID);
+
     QStringList steps;
     for (int i = 0; i < path.size(); i++)
         steps << QString("%1(%2)").arg(gateName(g, path[i])).arg(ta.arrival(path[i]));
+    if (ta.criticalEndDff() != INVALID)
+        steps << QString("%1.D(%2)").arg(gateName(g, ta.criticalEndDff())).arg(ta.criticalDelay());
     rep << QString("Critical path (delay %1): %2")
                .arg(ta.criticalDelay()).arg(steps.join(" -> "));
 
     fillGraphData(r, g, &ta, &path, QVector<int>());
     r.ok = true;
 
-    // 3. stimulus + simulations (skipped when the stimulus box is empty)
+    // 3. Stimulus + simulations (skipped when the stimulus editor is empty)
     if (stimText.trimmed().isEmpty()) {
-        rep << "No stimulus: add lines like \"20 a 1\" to simulate.";
+        rep << "No stimulus: add lines like \"0 a 1\" or \"CLOCK clk 20 8\" to simulate.";
         r.report = rep.join("\n");
         return r;
     }
@@ -223,22 +237,29 @@ RunResult runSimulation(const QString& netText, const QString& stimText) {
         r.report = rep.join("\n");
         return r;
     }
+    r.hasSim = true;
     rep << QString("Stimulus: %1 input changes at %2 time steps, last time %3")
                .arg(sp.numEvents()).arg(sp.numTimeSteps()).arg(sp.lastTime());
 
     LevelizedSim lev(g);
-    lev.run(sp.events, ta.topoOrder());
+    lev.run(sp.events, ta.topoOrder(), &sp.inits);
 
     EventSim ev(g);
-    const bool finished = ev.run(sp.events);
+    const QueueKind qKind = opts.useTimingWheel ? QUEUE_TIMING_WHEEL : QUEUE_HEAP;
+    const bool finished = ev.run(sp.events, 1000000, qKind, &sp.inits);
+
+    r.levelizedEvals  = lev.evaluations();
+    r.eventEvals      = ev.evaluations();
+    r.eventsProcessed = ev.eventsProcessed();
 
     rep << QString("Levelized evaluations: %1").arg(lev.evaluations());
-    rep << QString("Event-driven evaluations: %1  (%2 events, last change at %3)")
-               .arg(ev.evaluations()).arg(ev.eventsProcessed()).arg(ev.endTime());
+    rep << QString("Event-driven evaluations (%4): %1  (%2 events, last change at %3)")
+               .arg(ev.evaluations()).arg(ev.eventsProcessed()).arg(ev.endTime())
+               .arg(opts.useTimingWheel ? "TimingWheel" : "BinaryHeap");
     if (!finished)
-        rep << "warning: event-driven run stopped early (event limit or full queue)";
+        rep << "warning: event-driven run stopped early (event limit reached)";
 
-    // 4. waveforms: every net except the "$out" probe nodes
+    // 4. Waveforms: every net except the "$out" probe nodes
     const int n = g.numGates();
     QVector<int> kindOf(n, 2);
     for (int id = 0; id < n; id++)
@@ -267,7 +288,6 @@ RunResult runSimulation(const QString& netText, const QString& stimText) {
     for (int i = 0; i < ch.size(); i++) {
         int gid = ch[i].getGate();
         if (gid < 0 || gid >= n) continue;
-        // same change list also feeds the schematic's wire colours
         r.nodes[gid].times.append(ch[i].getTime());
         r.nodes[gid].values.append(ch[i].getVal());
         int wi = waveIndex[gid];
@@ -276,9 +296,111 @@ RunResult runSimulation(const QString& netText, const QString& stimText) {
         r.waves[wi].values.append(ch[i].getVal());
     }
 
+    // 5. Glitch detection summary + waveform highlight overlays
+    GlitchDetector gd;
+    gd.analyze(g, ev.changes(), sp.events);
+    r.glitchCount = gd.count();
+    rep << QString("Glitches detected: %1").arg(gd.count());
+    for (int i = 0; i < gd.count(); i++) {
+        const Glitch& gl = gd.glitches()[i];
+        if (gl.gate >= 0 && gl.gate < n && waveIndex[gl.gate] >= 0) {
+            WaveGlitch wg;
+            wg.waveIndex = waveIndex[gl.gate];
+            wg.startTime = gl.startTime;
+            wg.endTime   = gl.endTime;
+            wg.beforeVal = gl.beforeVal;
+            wg.pulseVal  = gl.pulseVal;
+            r.glitches.append(wg);
+        }
+        if (i < 16) {
+            rep << QString("  glitch on %1: %2->%3->%4 at t=%5..%6 (width %7)")
+                       .arg(gateName(g, gl.gate))
+                       .arg(QChar(gl.beforeVal)).arg(QChar(gl.pulseVal)).arg(QChar(gl.afterVal))
+                       .arg(gl.startTime).arg(gl.endTime).arg(gl.duration);
+        }
+    }
+    if (gd.count() > 16)
+        rep << QString("  ... (%1 more glitches)").arg(gd.count() - 16);
+
+    // 6. Optional stuck-at fault coverage
+    if (opts.runFaultSim) {
+        FaultSim fs(g);
+        fs.run(sp.events, ta.topoOrder(), &sp.inits);
+        r.faultRan = true;
+        r.faultsDetected = fs.detectedCount();
+        r.faultsTotal = fs.totalFaults();
+        rep << QString("Stuck-at fault coverage: %1 / %2 (%3%)")
+                   .arg(fs.detectedCount()).arg(fs.totalFaults())
+                   .arg(QString::number(fs.coveragePercent(), 'f', 1));
+        QStringList undetected;
+        for (int i = 0; i < fs.results().size(); i++) {
+            const FaultResult& fr = fs.results()[i];
+            if (!fr.detected)
+                undetected << QString("%1/SA%2").arg(gateName(g, fr.gate)).arg(QChar(fr.stuckVal));
+        }
+        if (!undetected.isEmpty())
+            rep << "  Undetected: " + undetected.join(", ");
+    }
+
     r.endTime = sp.lastTime();
     if (ev.endTime() > r.endTime) r.endTime = ev.endTime();
 
     r.report = rep.join("\n");
     return r;
+}
+
+bool exportVcd(const QString& netText, const QString& stimText,
+               const QString& vcdPath, bool useTimingWheel, QString& errOut) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        errOut = "Cannot create temporary directory";
+        return false;
+    }
+    const QString netPath  = dir.filePath("circuit.net");
+    const QString stimPath = dir.filePath("input.stim");
+    const QString errPath  = dir.filePath("stderr.txt");
+    writeFile(netPath, netText);
+    writeFile(stimPath, stimText);
+
+    std::unique_ptr<Parser> p(new Parser());
+    {
+        StderrCapture cap(errPath);
+        if (!p->load(netPath.toLocal8Bit().constData())) {
+            errOut = cap.finish().trimmed();
+            return false;
+        }
+    }
+
+    TimingAnalyzer ta;
+    if (!ta.analyze(p->g)) {
+        errOut = "Cannot export VCD: circuit contains a combinational loop";
+        return false;
+    }
+
+    SimParser sp;
+    if (!stimText.trimmed().isEmpty()) {
+        StderrCapture cap(errPath);
+        if (!sp.load(stimPath.toLocal8Bit().constData(), *p)) {
+            errOut = cap.finish().trimmed();
+            return false;
+        }
+    }
+
+    VCDWriter vcd;
+    if (!vcd.open(vcdPath.toLocal8Bit().constData(), p->g)) {
+        errOut = "Cannot open VCD file for writing: " + vcdPath;
+        return false;
+    }
+
+    int endTime = sp.lastTime();
+    if (!sp.events.empty()) {
+        EventSim ev(p->g);
+        ev.run(sp.events, 1000000, useTimingWheel ? QUEUE_TIMING_WHEEL : QUEUE_HEAP, &sp.inits);
+        const DynArray<ValueChange>& ch = ev.changes();
+        for (int i = 0; i < ch.size(); i++)
+            vcd.change(ch[i].getTime(), ch[i].getGate(), ch[i].getVal());
+        if (ev.endTime() > endTime) endTime = ev.endTime();
+    }
+    vcd.close(endTime);
+    return true;
 }

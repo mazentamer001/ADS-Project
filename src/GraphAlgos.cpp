@@ -1,5 +1,5 @@
 // =============================================================================
-// GraphAlgos.cpp -- Milestone 2: levelize() and findLoop()
+// GraphAlgos.cpp -- levelize() and findLoop()
 // =============================================================================
 #include "GraphAlgos.hpp"
 #include "Queue.h"
@@ -7,82 +7,74 @@
 
 bool levelize(const Graph& g, DynArray<int>& topoOrder, DynArray<int>& levels) {
     const int n = g.numGates();
+    topoOrder.clear();
+    levels.clear();
+    topoOrder.reserve(n);
+    levels.resize(n, 0);
 
-    // Assumes topoOrder and levels are empty when passed in.
-    DynArray<int> indeg;  // holds  number  of  gates  of  current gate "id"
-    /// intializing
-    for (int i = 0; i < n; i++) {
-        levels.push_back(0);
-        indeg.push_back(g.combInDegree(i));
-    }
+    DynArray<int> indeg;
+    indeg.resize(n, 0);
+    for (int i = 0; i < n; i++)
+        indeg[i] = g.combInDegree(i);
 
-    Queue q; // ready  to  use gates (source  gates)
+    Queue q; // gates whose combinational drivers have all been placed
     for (int i = 0; i < n; i++)
         if (indeg[i] == 0) q.enqueue(i);
 
-    int u;  // upstream  gate
+    int u;
     while (q.front(u)) {
-       // pushing  ready  gates  to  topology order
         q.dequeue();
         topoOrder.push_back(u);
 
         const Gate& gu = g.gate(u);
         for (int k = 0; k < gu.fanout.size(); k++) {
             int eid = gu.fanout[k];
-            if (!g.isCombinationalEdge(eid)) continue;   // wire into a DFF (source)
-            int v = g.edge(eid).to; // downstream  gates 
-            //depth evaluation 
+            if (!g.isCombinationalEdge(eid)) continue;   // edge into a DFF starts next cycle
+            int v = g.edge(eid).to;
             if (levels[u] + 1 > levels[v]) levels[v] = levels[u] + 1;
             if (--indeg[v] == 0) q.enqueue(v);
         }
     }
-    return topoOrder.size() == n;   // false => combinational loop
+    return topoOrder.size() == n;   // false => combinational loop exists
 }
 
 bool findLoop(const Graph& g, DynArray<int>& cycleGates) {
     const int n = g.numGates();
-    enum { WHITE = 0, GRAY = 1, BLACK = 2 }; // gate states white= unvisited , gray= working on it, black= finished
+    cycleGates.clear();
+    enum { WHITE = 0, GRAY = 1, BLACK = 2 }; // WHITE=unvisited, GRAY=on DFS stack, BLACK=done
 
-    DynArray<int> color, parent, nextEdge; 
-    // init
-    
-    for (int i = 0; i < n; i++) {
-        color.push_back(WHITE);
-        parent.push_back(-1);
-        nextEdge.push_back(0);
-    }
+    DynArray<int> color, parent, nextEdge;
+    color.resize(n, WHITE);
+    parent.resize(n, -1);
+    nextEdge.resize(n, 0);
 
-    Stack st; // dfs  stack  search
-    
+    Stack st;
     for (int root = 0; root < n; root++) {
         if (color[root] != WHITE) continue;
-        color[root] = GRAY; // currenlty  workin  on it 
+        color[root] = GRAY;
         st.push(root);
 
         int u;
         while (st.top(u)) {
             const Gate& gu = g.gate(u);
-            // keeping  track  of  edges unil  we over  them  all
             if (nextEdge[u] < gu.fanout.size()) {
                 int eid = gu.fanout[nextEdge[u]++];
                 if (!g.isCombinationalEdge(eid)) continue;
                 int v = g.edge(eid).to;
-                // cheking down stream  gates 
+
                 if (color[v] == WHITE) {
                     color[v] = GRAY;
                     parent[v] = u;
                     st.push(v);
                 } else if (color[v] == GRAY) {
-                    // back edge u -> v: goes bakc to  v
+                    // Back-edge u -> v closes a combinational cycle; walk parents back to v.
                     DynArray<int> rev;
-                 int x = u;
-                    // cycle  detectoin backwardly
-        while (x != v) {
-            rev.push_back(x);
-                x = parent[x];
-                            }
+                    int x = u;
+                    while (x != v) {
+                        rev.push_back(x);
+                        x = parent[x];
+                    }
                     rev.push_back(v);
-                    // feeding  gates
                     for (int i = rev.size() - 1; i >= 0; i--)
                         cycleGates.push_back(rev[i]);
                     return true;

@@ -14,6 +14,7 @@ const char* gateTypeName(GateType t) {
     case GATE_XOR:    return "XOR";
     case GATE_NAND:   return "NAND";
     case GATE_DFF:    return "DFF";
+    case GATE_TRIBUF: return "TRIBUF";
     }
     return "?";
 }
@@ -21,7 +22,12 @@ const char* gateTypeName(GateType t) {
 //true for state-holding elements.
 bool isSequential(GateType t) { return t == GATE_DFF; }
 
-//number of input pins each gate type has
+//true for combinational gates that can take 2 or more inputs
+bool isVariadicGate(GateType t) {
+    return t == GATE_AND || t == GATE_OR || t == GATE_XOR || t == GATE_NAND;
+}
+
+//default/minimum number of input pins each gate type has
 int numInputPins(GateType t) {
     switch (t) {
     case GATE_INPUT:  return 0;
@@ -32,8 +38,16 @@ int numInputPins(GateType t) {
     case GATE_XOR:    return 2;
     case GATE_NAND:   return 2;
     case GATE_DFF:    return 2;   // D and CLK
+    case GATE_TRIBUF: return 2;   // DATA and EN
     }
     return INVALID;   //only reached for a value not in the enum
+}
+
+//true if pin is a valid input slot for gate type t
+bool isValidPin(GateType t, int pin) {
+    if (pin < 0) return false;
+    if (isVariadicGate(t)) return true;
+    return pin < numInputPins(t);
 }
 
 
@@ -63,7 +77,7 @@ int Graph::addEdge(int from, int to, int pin) {
     //validation: reject anything that is not a legal wire.
     if (!validGate(from) || !validGate(to)) return INVALID; //id is out of range
     if (gates_[from].type == GATE_OUTPUT) return INVALID; //the driver is a primary OUTPUT
-    if (pin < 0 || pin >= numInputPins(gates_[to].type)) return INVALID;  //the pin number does not exist on the gate type
+    if (!isValidPin(gates_[to].type, pin)) return INVALID;  //the pin number does not exist on the gate type
     for (int k = 0; k < gates_[to].fanin.size(); k++)
         if (edges_[gates_[to].fanin[k]].pin == pin) return INVALID; //pin is already taken
 

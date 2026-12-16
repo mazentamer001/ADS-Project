@@ -1,0 +1,20 @@
+# Build outputs
+build/
+waves/
+sim
+gui
+test_ds
+test_analysis
+test_circuits
+test_sim
+bench_queues
+*.o
+*.a
+*.vcd
+
+# OS / Editor files
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/

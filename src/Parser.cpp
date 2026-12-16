@@ -14,8 +14,9 @@ static bool parseType(const char* s, GateType& t) {
     if (eqNoCase(s, "AND"))  { t = GATE_AND;  return true; }
     if (eqNoCase(s, "OR"))   { t = GATE_OR;   return true; }
     if (eqNoCase(s, "XOR"))  { t = GATE_XOR;  return true; }
-    if (eqNoCase(s, "NAND")) { t = GATE_NAND; return true; }
-    if (eqNoCase(s, "DFF"))  { t = GATE_DFF;  return true; }
+    if (eqNoCase(s, "NAND"))   { t = GATE_NAND;   return true; }
+    if (eqNoCase(s, "DFF"))    { t = GATE_DFF;    return true; }
+    if (eqNoCase(s, "TRIBUF")) { t = GATE_TRIBUF; return true; }
     return false;
 }
 
@@ -104,11 +105,17 @@ bool Parser::pass(FILE* f, const char* file, int passNo) {
                 parseError(file, lineNo, "sequential gates (%s) are not supported yet", tok[0]);
                 return false;
             }
-            int pins = numInputPins(t);
+            int minPins = numInputPins(t);
+            int numInputs = n - 3;
             if (passNo == 1) {
                 if (n < 3) { parseError(file, lineNo, "expected: %s name delay input...", tok[0]); return false; }
-                if (n - 3 != pins) {
-                    parseError(file, lineNo, "%s needs exactly %d input%s, found %d", tok[0], pins, pins == 1 ? "" : "s", n - 3);
+                if (isVariadicGate(t)) {
+                    if (numInputs < minPins) {
+                        parseError(file, lineNo, "%s needs at least %d inputs, found %d", tok[0], minPins, numInputs);
+                        return false;
+                    }
+                } else if (numInputs != minPins) {
+                    parseError(file, lineNo, "%s needs exactly %d input%s, found %d", tok[0], minPins, minPins == 1 ? "" : "s", numInputs);
                     return false;
                 }
                 int delay;
@@ -120,7 +127,7 @@ bool Parser::pass(FILE* f, const char* file, int passNo) {
                 if (!registerGate(file, lineNo, tok[1], t, delay)) return false;
             } else {
                 int to = findNet(tok[1]);
-                for (int p = 0; p < pins; p++) {
+                for (int p = 0; p < numInputs; p++) {
                     int from = findNet(tok[3 + p]);
                     if (from == INVALID) { parseError(file, lineNo, "unknown net '%s'", tok[3 + p]); return false; }
                     if (g.gate(from).type == GATE_OUTPUT) {

@@ -1,14 +1,19 @@
 // =============================================================================
-// SimParser.hpp -- Milestone 2: reads the simulation input (.stim file)
+// SimParser.hpp -- reads the simulation stimulus (.stim file)
 //
-// This is the "testbench" of the simulator: it says WHEN each primary input
-// changes to WHAT value. It needs the loaded Parser to turn net names into gate ids.
+// This is the "testbench" of the simulator: it specifies WHEN each primary input
+// changes to WHAT value, plus optional periodic CLOCK definitions and DFF INIT
+// overrides. It uses the loaded Parser to turn net names into gate ids.
 //
-// FILE FORMAT (one change per line, '#' starts a comment):
-//     <time> <input net> <value>          e.g.   20  a  1
-// value is 0, 1, X or Z (either case). Times are integers >= 0 and must not go
-// backwards. Several lines may share a time: they happen at the same instant and
-// keep their file order. (CLOCK lines are not supported yet.)
+// FILE FORMAT (one statement per line, '#' starts a comment):
+//     <time> <input net> <value>              e.g.   20  a  1
+//     CLOCK  <input net> <period> <cycles> [startTime]
+//                                             e.g.   CLOCK clk 10 8
+//     INIT   <dff net>   <value>              e.g.   INIT  q0  1
+//
+// value is 0, 1, X or Z (either case). Explicit event times must be integers >= 0
+// and non-decreasing. Clock edges are expanded and stably merged with explicit
+// stimulus lines in non-decreasing time order.
 // =============================================================================
 #ifndef SIMPARSER_HPP
 #define SIMPARSER_HPP
@@ -23,9 +28,25 @@ struct StimEvent {
     char val;     // '0' '1' 'X' 'Z'
 };
 
+// periodic clock definition expanded into 0/1 transitions in 'events'
+struct ClockDef {
+    int gate;
+    int period;
+    int cycles;
+    int startTime;
+};
+
+// optional initial state override for a sequential element (DFF)
+struct InitVal {
+    int  gate;
+    char val;     // '0' '1' 'X'
+};
+
 class SimParser {
 public:
-    DynArray<StimEvent> events;   // sorted by time, file order kept for equal times
+    DynArray<StimEvent> events;   // merged & sorted by time, file order kept on ties
+    DynArray<ClockDef>  clocks;   // declared CLOCK directives
+    DynArray<InitVal>   inits;    // declared INIT directives
 
     SimParser() : steps(0) {}
 

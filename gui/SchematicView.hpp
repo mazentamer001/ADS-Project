@@ -1,13 +1,8 @@
 // =============================================================================
-// SchematicView.hpp -- editable circuit schematic.
-//   View : column = logic level (levelize), wires coloured by value at the cursor
-//          time, critical path red, combinational loop dashed orange.
-//   Edit : drag a gate to move it, drag from an output pin (right side) to an
-//          input pin (left side) to add a wire, right-click for the menu
-//          (add / rename / delay / type / mark output / delete), Del removes the
-//          selected gate or wire.
-//   Every structural edit regenerates the netlist text (netlistEdited).
-//   Wheel = zoom, drag on empty space = pan, double-click = fit.
+// SchematicView.hpp -- Modern drag-and-drop interactive circuit schematic.
+//   Drag components from GatePalette onto the canvas, snap to grid, drag from
+//   right pin to left pin to wire, hover pins for tooltips, double-click gates
+//   to edit, right-click for menu, Del to remove.
 // =============================================================================
 #ifndef SCHEMATICVIEW_HPP
 #define SCHEMATICVIEW_HPP
@@ -24,16 +19,28 @@ public:
     explicit SchematicView(QWidget* parent = nullptr);
 
     void setData(const QVector<SchemNode>& nodes, const QVector<SchemEdge>& edges, int endTime);
-    void clearData();              // forget the circuit and any manual layout
+    void clearData();
+
+    int selectedNodeId() const { return selected_; }
+    const SchemNode* selectedNode() const;
+    bool selectedHasOutputProbe() const;
 
 signals:
-    void netlistEdited(const QString& netlistText);               // new text for the .net editor
+    void netlistEdited(const QString& netlistText);
     void nodeRenamed(const QString& oldName, const QString& newName);
+    void selectionChanged();
 
 public slots:
-    void setTime(int t);           // wire colours show the values at time t
+    void setTime(int t);
     void fit();
-    void autoLayout();             // drop manual positions, lay out by logic level
+    void autoLayout();
+    void quickAddGate(int gateType);
+    void editSelectedRename();
+    void editSelectedDelay();
+    void changeSelectedType(int newType);
+    void toggleSelectedOutput();
+    void addPinToSelected();
+    void deleteSelected();
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -45,6 +52,10 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void contextMenuEvent(QContextMenuEvent* e) override;
+    void dragEnterEvent(QDragEnterEvent* e) override;
+    void dragMoveEvent(QDragMoveEvent* e) override;
+    void dragLeaveEvent(QDragLeaveEvent* e) override;
+    void dropEvent(QDropEvent* e) override;
 
 private:
     enum Mode { None, Panning, Moving, Wiring };
@@ -54,8 +65,11 @@ private:
     char valueAt(int nodeId, int t) const;
     QPointF outPin(int id) const;
     QPointF inPin(int id, int pin) const;
+    int nodePinCount(int id) const;
     QVector<QPointF> wirePoints(int e) const;
     QPointF toScene(const QPointF& screen) const;
+    static QPointF snapToGrid(const QPointF& p);
+    static QString inPinLabel(int type, int pin);
 
     // hit testing (scene coordinates)
     int  gateAt(const QPointF& s) const;
@@ -68,7 +82,7 @@ private:
     void refreshOutputNames();
     void clearSimData();
     void freezePositions();
-    void commitEdit();             // refresh, drop sim data, keep layout, emit new text
+    void commitEdit();
     QString generateNetlist() const;
     QString uniqueName(const QString& prefix) const;
     void addNode(int type, const QPointF& scenePos);
@@ -82,9 +96,10 @@ private:
 
     QVector<SchemNode> nodes_;
     QVector<SchemEdge> edges_;
-    QVector<QPointF>   pos_;      // top-left of each gate, scene units
-    QVector<int>       driver_;   // first driver of each gate
-    QHash<QString, QPointF> manualPos_;   // positions kept across re-runs, by name
+    QVector<QPointF>   pos_;
+    QVector<int>       driver_;
+    QHash<QString, QPointF> manualPos_;
+    QHash<QString, int>     extraPins_;
 
     int    endTime_;
     int    time_;
@@ -93,13 +108,23 @@ private:
     bool   autoFit_;
 
     Mode    mode_;
-    int     selected_;            // selected gate, -1 = none
-    int     selectedEdge_;        // selected wire, -1 = none
-    int     wireFrom_;            // wiring: source gate
-    QPointF wireEnd_;             // wiring: current end (scene)
-    QPointF grab_;                // moving: cursor offset inside the gate
+    int     selected_;
+    int     selectedEdge_;
+    int     wireFrom_;
+    QPointF wireEnd_;
+    QPointF grab_;
     bool    moved_;
     QPointF dragStart_, dragPan_;
+
+    // hover feedback
+    int hoverOutNode_;
+    int hoverInNode_;
+    int hoverInPin_;
+
+    // external drag-and-drop preview from GatePalette
+    bool    dropPreview_;
+    int     dropType_;
+    QPointF dropScenePos_;
 };
 
 #endif

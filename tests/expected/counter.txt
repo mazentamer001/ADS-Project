@@ -1,4 +1,17 @@
-Structural 1-bit toggle-counter reference
-DFF state is not simulated by the current application.
-For an ideal toggle counter, q alternates 0,1,0,1,... on active clock edges.
-This file is a reference expectation, not a claim that the current simulator produced it.
+Sequential counter expected outputs (power-on reset Q = 0)
+
+1-bit toggle counter (tests/counter.net + tests/counter.stim):
+  t=0  (clk=0): q = 0
+  t=5  (clk=1): q = 1 (settles at t=6)
+  t=10 (clk=0): q = 1
+  t=15 (clk=1): q = 0 (settles at t=16)
+  t=20 (clk=0): q = 0
+  t=25 (clk=1): q = 1 (settles at t=26)
+  t=30 (clk=0): q = 1
+  t=35 (clk=1): q = 0 (settles at t=36)
+  Register-to-register critical path: q(1) -> nq(2) -> q.D(2), delay = 2.
+
+4-bit synchronous binary up-counter (tests/counter4.net + tests/counter4.stim):
+  CLOCK clk 20 16 -> rising edges at t = 10, 30, 50, ..., 310
+  Outputs (q3 q2 q1 q0) count: 0000 -> 0001 -> 0010 -> ... -> 1111 -> 0000.
+  Register-to-register critical path: q0(1) -> c1(2) -> c2(3) -> d3(4) -> q3.D(4), delay = 4.

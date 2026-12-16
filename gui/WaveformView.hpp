@@ -1,7 +1,7 @@
 // =============================================================================
-// WaveformView.hpp -- GTKWave-style digital waveform viewer.
-//   mouse wheel = zoom around the pointer, left-drag = pan,
-//   hover = cursor with the value of every signal at that time.
+// WaveformView.hpp -- Modern GTKWave-style digital waveform viewer.
+//   mouse wheel = zoom around pointer, left-drag = pan,
+//   hover = synchronized cursor with value badges, amber glitch markers.
 // =============================================================================
 #ifndef WAVEFORMVIEW_HPP
 #define WAVEFORMVIEW_HPP
@@ -14,13 +14,16 @@ class WaveformView : public QWidget {
 public:
     explicit WaveformView(QWidget* parent = nullptr);
 
-    void setData(const QVector<WaveSignal>& waves, int endTime);
+    void setData(const QVector<WaveSignal>& waves,
+                 const QVector<WaveGlitch>& glitches,
+                 int endTime);
     void clearData();
 
 signals:
-    void cursorTimeChanged(int t);   // emitted while the mouse hovers over the waves
+    void cursorTimeChanged(int t);   // emitted while hovering over the waves
 
 public slots:
+    void setCursorTime(int t);       // external sync from time scrubber slider
     void zoomFit();
     void zoomIn();
     void zoomOut();
@@ -41,10 +44,11 @@ private:
     void zoomAround(double factor, double anchorX);
 
     QVector<WaveSignal> waves_;
+    QVector<WaveGlitch> glitches_;
     int    endTime_;
     double t0_;          // time at the left edge of the wave area
     double scale_;       // pixels per time unit
-    bool   autoFit_;     // keep fitting to the window until the user zooms
+    bool   autoFit_;     // keep fitting to window until user zooms/pans
     bool   hasCursor_;
     int    cursorT_;
     bool   dragging_;

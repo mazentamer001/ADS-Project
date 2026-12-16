@@ -3,7 +3,7 @@
 #include <iostream>
 
 //its a min heap on an array so the event with the smallest time is always at the top, if two events have the same time, the one pushed first comes out first
-//the capacity is given when the queue is made and never changes, the user of the queue works out how many events can be waiting at once
+//starts with a given initial capacity and doubles automatically if more events are queued (amortized O(1) growth)
 
 //one event means at time "time", net "netId" changes to "val"
 //its a class so the fields can only be set through the constructor and read through the getters
@@ -82,9 +82,20 @@ private:
         }
     }
 
+    //double the backing array when full so clocked or glitchy runs never drop events
+    void grow() {
+        int newCap = cap * 2;
+        Event* next = new Event[newCap];
+        for (int i = 0; i < count; i++)
+            next[i] = heap[i];
+        delete[] heap;
+        heap = next;
+        cap = newCap;
+    }
+
 public:
-    //makes the array once with room for exactly "capacity" events
-    EventQueue(int capacity) {
+    //allocates initial room for "capacity" events; grows automatically if exceeded
+    EventQueue(int capacity = 64) {
         if (capacity < 1)
             capacity = 1;
         cap = capacity;
@@ -101,16 +112,19 @@ public:
     EventQueue(const EventQueue&) = delete;
     EventQueue& operator=(const EventQueue&) = delete;
 
-    //add the event at the end then move it up to where it belongs
-    //returns false (and adds nothing) if the queue is already full
+    //add the event at the end then move it up to where it belongs; grows if full
     bool push(int time, int netId, char val) {
-        if (count == cap) {
-            std::cout << "error: event queue is full (capacity " << cap << ")" << std::endl;
-            return false;
-        }
+        return pushWithSeq(time, nextSeq++, netId, val);
+    }
 
-        heap[count] = Event(time, nextSeq, netId, val);
-        nextSeq++;
+    //push with an explicit sequence number (used by TimingWheel overflow to preserve global FIFO order)
+    bool pushWithSeq(int time, int seq, int netId, char val) {
+        if (count == cap)
+            grow();
+
+        heap[count] = Event(time, seq, netId, val);
+        if (seq >= nextSeq)
+            nextSeq = seq + 1;
         count++;
         siftUp(count - 1);
         return true;

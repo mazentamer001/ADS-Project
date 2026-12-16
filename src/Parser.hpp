@@ -8,9 +8,9 @@
 // FILE FORMAT (one statement per line, '#' starts a comment, keywords not case-sensitive):
 //     INPUT  a b cin               primary inputs
 //     OUTPUT sum cout              primary outputs (each watches the net of that name)
-//     XOR  x1  2  a b              TYPE  name  delay  input1 [input2]
-// The gate's name IS the name of the net it drives. Types: NOT AND OR XOR NAND.
-// (DFF is recognised but rejected: sequential circuits are not supported yet.)
+//     XOR  x1  2  a b              TYPE  name  delay  input1 [input2 ...]
+// The gate's name IS the name of the net it drives.
+// Types: NOT (1 in), AND/OR/XOR/NAND (>= 2 ins), DFF (D CLK), TRIBUF (DATA EN).
 //
 // CONVENTIONS used by the rest of the project
 //   * net == the id of the gate that drives it (every gate drives exactly one net)

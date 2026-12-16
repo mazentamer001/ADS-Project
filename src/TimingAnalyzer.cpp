@@ -2,44 +2,31 @@
 // TimingAnalyzer.cpp -- see TimingAnalyzer.hpp
 // =============================================================================
 #include "TimingAnalyzer.hpp"
-#include "Queue.h"
+#include "GraphAlgos.hpp"
 #include <cstdio>
 
-// Kahn's algorithm. Cost O(V + E).
+// Uses GraphAlgos::levelize() (Kahn's algorithm, O(V + E)).
 bool TimingAnalyzer::buildOrder(const Graph& g) {
     int n = g.numGates();
     order_.clear();
+    levels_.clear();
     loop_.clear();
 
-    DynArray<int> indeg;
-    indeg.resize(n, 0);
-    Queue q;
-    for (int i = 0; i < n; i++) {
-        indeg[i] = g.combInDegree(i);
-        if (indeg[i] == 0) q.enqueue(i);
-    }
+    if (levelize(g, order_, levels_))
+        return true;
 
-    int u;
-    while (q.front(u)) {
-        q.dequeue();
-        order_.push_back(u);
-        const Gate& gt = g.gate(u);
-        for (int k = 0; k < gt.fanout.size(); k++) {
-            int e = gt.fanout[k];
-            if (!g.isCombinationalEdge(e)) continue;
-            int v = g.edge(e).to;
-            if (--indeg[v] == 0) q.enqueue(v);
-        }
-    }
-
-    if (order_.size() == n) return true;
-    for (int i = 0; i < n; i++)           // gates still waiting = on a loop or downstream of one
-        if (indeg[i] > 0) loop_.push_back(i);
+    // Collect every gate that could not be ordered (on a loop or downstream of one).
+    DynArray<char> placed;
+    placed.resize(n, 0);
+    for (int i = 0; i < order_.size(); i++)
+        placed[order_[i]] = 1;
+    for (int i = 0; i < n; i++)
+        if (!placed[i]) loop_.push_back(i);
     return false;
 }
 
 // arrival[g] = delay[g] + max(arrival[driver]); walking in topological order
-// guarantees every driver is finished before g is looked at.
+// guarantees every combinational driver is finished before g is evaluated.
 void TimingAnalyzer::runDP(const Graph& g) {
     int n = g.numGates();
     arrival_.clear();  arrival_.resize(n, 0);
@@ -51,21 +38,58 @@ void TimingAnalyzer::runDP(const Graph& g) {
         int best = 0, bestDriver = INVALID;
         for (int k = 0; k < gt.fanin.size(); k++) {
             int e = gt.fanin[k];
-            if (!g.isCombinationalEdge(e)) continue;      // DFF inputs start no path through the DFF
+            if (!g.isCombinationalEdge(e)) continue;      // DFF starts a new clock-to-Q path
             int d = g.edge(e).from;
-            if (bestDriver == INVALID || arrival_[d] > best) { best = arrival_[d]; bestDriver = d; }
+            if (bestDriver == INVALID || arrival_[d] > best) {
+                best = arrival_[d];
+                bestDriver = d;
+            }
         }
         arrival_[u] = gt.delay + (bestDriver == INVALID ? 0 : best);
         pred_[u] = bestDriver;
     }
 
-    // latest endpoint: prefer primary outputs; fall back to all gates
-    endpoint_ = INVALID; delay_ = 0;
-    bool hasOutput = false;
-    for (int i = 0; i < n; i++) if (g.gate(i).type == GATE_OUTPUT) { hasOutput = true; break; }
+    // Pick the longest path among primary OUTPUT probes and DFF D-pin (pin 0) inputs.
+    // Fall back to all gates if the circuit has neither outputs nor DFFs.
+    endpoint_ = INVALID;
+    endDff_ = INVALID;
+    delay_ = 0;
+
+    bool hasEndpoint = false;
     for (int i = 0; i < n; i++) {
-        if (hasOutput && g.gate(i).type != GATE_OUTPUT) continue;
-        if (endpoint_ == INVALID || arrival_[i] > delay_) { endpoint_ = i; delay_ = arrival_[i]; }
+        GateType t = g.gate(i).type;
+        if (t == GATE_OUTPUT || t == GATE_DFF) { hasEndpoint = true; break; }
+    }
+
+    for (int i = 0; i < n; i++) {
+        const Gate& gt = g.gate(i);
+        if (gt.type == GATE_OUTPUT) {
+            if (endpoint_ == INVALID || arrival_[i] > delay_) {
+                endpoint_ = i;
+                endDff_ = INVALID;
+                delay_ = arrival_[i];
+            }
+        } else if (gt.type == GATE_DFF) {
+            // Check arrival time of the driver connected to pin 0 (D).
+            for (int k = 0; k < gt.fanin.size(); k++) {
+                const Edge& e = g.edge(gt.fanin[k]);
+                if (e.pin == 0) {
+                    int d = e.from;
+                    if (endpoint_ == INVALID || arrival_[d] > delay_) {
+                        endpoint_ = d;
+                        endDff_ = i;
+                        delay_ = arrival_[d];
+                    }
+                    break;
+                }
+            }
+        } else if (!hasEndpoint) {
+            if (endpoint_ == INVALID || arrival_[i] > delay_) {
+                endpoint_ = i;
+                endDff_ = INVALID;
+                delay_ = arrival_[i];
+            }
+        }
     }
 }
 
@@ -78,6 +102,7 @@ bool TimingAnalyzer::analyze(const Graph& g) {
 bool TimingAnalyzer::analyze(const Graph& g, const DynArray<int>& order) {
     if (order.size() != g.numGates()) return false;
     order_ = order;
+    levels_.clear();
     loop_.clear();
     runDP(g);
     return true;
@@ -96,6 +121,9 @@ void TimingAnalyzer::print(const Graph& g) const {
     criticalPath(path);
     printf("Critical path (delay %d):\n  ", delay_);
     for (int i = 0; i < path.size(); i++) {
-        printf("%s(%d)%s", g.gate(path[i]).name, arrival_[path[i]], i + 1 < path.size() ? " -> " : "\n");
+        bool last = (i + 1 == path.size() && endDff_ == INVALID);
+        printf("%s(%d)%s", g.gate(path[i]).name, arrival_[path[i]], last ? "\n" : " -> ");
     }
+    if (endDff_ != INVALID)
+        printf("%s.D(%d)\n", g.gate(endDff_).name, delay_);
 }

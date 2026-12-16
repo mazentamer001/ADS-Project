@@ -1,144 +1,142 @@
 # ADS Project — Event-Driven Gate-Level Logic Simulator and Timing Analyzer
 
 **Course:** CSCE 2200 – Applied Data Structures  
-**Project:** Team 10  
-**Status:** Milestone 1 data structures + circuit parsing/timing-analysis test suite
+**Project:** B4 — Event-Driven Gate-Level Logic Simulator and Timing Analyzer (Team 10)  
+**Status:** Milestone 3 Complete (Core Sequential Simulator + All Challenge Features + Qt GUI)
 
 ## Overview
 
-This project represents digital circuits as directed graphs. A `.net` file declares primary inputs, outputs, gates, propagation delays, and connections. A `.stim` file supplies time-stamped changes to primary inputs. The project includes custom data structures, a netlist parser, combinational-loop detection through topological analysis, critical-path timing analysis, and VCD waveform output.
+This project implements a gate-level digital logic simulator and static timing analyzer in C++17 using **custom data structures** (zero STL containers in `ds/` and `src/`). Given a structural circuit netlist (`.net`) and a stimulus testbench (`.stim`), the tool:
 
-The application currently supports combinational logic simulation infrastructure and timing analysis. DFF netlists are accepted for structural and timing analysis, but the current simulator does **not** yet implement clocked DFF state updates or a complete levelized/event-driven simulation engine. Do not interpret the counter stimulus as proof of sequential simulation.
+- Parses combinational, sequential (`DFF`), variadic (`>2`-input `AND`/`OR`/`XOR`/`NAND`), and tri-state (`TRIBUF`) netlists into a directed adjacency-list graph.
+- Detects and names combinational feedback loops via Kahn's topological sort (`levelize()`) and iterative 3-color DFS (`findLoop()`).
+- Performs Static Timing Analysis (STA) using longest-path DP over the DAG, covering both primary outputs and register-to-register (`DFF.D`) paths.
+- Simulates four-valued logic (`0`, `1`, `X`, `Z`) with both a **Levelized (compiled-order) simulator** and an **Event-Driven simulator** supporting propagation delays, rising-edge `DFF`s, and periodic `CLOCK` / `INIT` directives.
+- Supports two selectable event queues: a **Binary Min-Heap** (`EventQueue`, `O(log k)`) and a **Timing Wheel** (`TimingWheel`, `O(1)` amortized near-term ops) with built-in wall-clock benchmarking.
+- Detects unequal-delay logic hazards (**Glitch Detection**), runs **Single Stuck-At Fault Simulation** (`SA0`/`SA1` coverage), exports **VCD waveforms** for GTKWave, and includes an optional **Qt5 GUI** with interactive schematic editing and live waveforms.
 
-## Build and test
+## Build and Test
 
-Requirements: a C++17 compiler (for example `g++`) and Python 3 for regenerating the two adder netlists.
-
-```bash
-make
-make test
-```
-
-Individual test programs:
+### Using GNU Make (CLI + tests + benchmarks)
 
 ```bash
-./test_ds
-./test_analysis tests
-./test_circuits
+make              # builds sim, test_ds, test_analysis, test_circuits, test_sim, bench_queues
+make test         # runs all 4 automated test suites
+make bench        # runs Levelized vs Event-Driven, Heap vs TimingWheel, and Fault Coverage tables
+make demo         # runs all demo circuits and writes VCD waveforms into waves/
+make clean        # removes binaries and generated files
 ```
 
-Build the command-line application:
+### Using CMake (includes optional Qt5 GUI)
 
 ```bash
-make sim
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/gui       # if Qt5 Widgets is installed
 ```
 
-Run a circuit through parsing, loop checking, timing analysis, and optional VCD input replay:
+## Command-Line Usage
 
 ```bash
-./sim tests/full_adder.net tests/full_adder.stim -o full_adder.vcd
+./sim <circuit.net> [stimulus.stim] [-o waves.vcd] \
+      [--wheel] [--glitches] [--glitch-window N] [--faults] [--bench]
 ```
 
-Generate the 8-bit adder netlists:
+Examples:
 
 ```bash
-make generate-adders
-# or: python3 tools/gen_adders.py tests
+# Full adder with VCD export, glitch report, and stuck-at fault coverage
+./sim tests/full_adder.net tests/full_adder.stim -o full_adder.vcd --glitches --faults
+
+# 4-bit synchronous counter driven by CLOCK using the O(1) Timing Wheel
+./sim tests/counter4.net tests/counter4.stim -o counter4.vcd --wheel --bench
+
+# Static-0 / static-1 logic hazard demonstration
+./sim tests/glitch.net tests/glitch.stim --glitches
+
+# 8-bit ripple-carry vs carry-lookahead critical path & evaluation comparison
+./sim tests/ripple8.net tests/ripple8_sparse.stim
+./sim tests/cla8.net tests/cla8_sparse.stim
+
+# Combinational loop rejection (exit code 2)
+./sim tests/loop_error.net
 ```
 
-Clean generated executables and VCD files:
-
-```bash
-make clean
-```
-
-## Project structure
+## Project Structure
 
 ```text
-ADS-Project-Complete/
+ADS Project/
+├── CMakeLists.txt
 ├── Makefile
+├── MainPipeline.pdf
 ├── README.md
-├── ds/
-│   ├── DynArray.hpp
-│   ├── EventQueue.h
-│   ├── Graph.cpp
-│   ├── Graph.hpp
-│   ├── Hashset.h
-│   ├── Queue.cpp
-│   ├── Queue.h
-│   ├── Stack.cpp
-│   ├── Stack.h
-│   └── hashmap_final.hpp
-├── src/
-│   ├── Logic.hpp
-│   ├── ParseUtil.hpp
-│   ├── Parser.cpp
-│   ├── Parser.hpp
-│   ├── SimParser.cpp
-│   ├── SimParser.hpp
-│   ├── TimingAnalyzer.cpp
-│   ├── TimingAnalyzer.hpp
-│   ├── VCDWriter.cpp
-│   ├── VCDWriter.hpp
+├── ds/                        # Custom data structures (zero STL containers)
+│   ├── DynArray.hpp           # Dynamic array replacement for std::vector
+│   ├── EventQueue.h           # Auto-growing binary min-heap with FIFO tie-breaking
+│   ├── TimingWheel.h          # O(1) circular timing wheel + overflow queue
+│   ├── Graph.hpp / Graph.cpp  # Directed adjacency-list circuit graph
+│   ├── Hashset.h              # GateHashSet for O(1) per-timestep deduplication
+│   ├── Queue.h / Queue.cpp    # Circular array queue (Kahn's algorithm)
+│   ├── Stack.h / Stack.cpp    # Array stack (iterative 3-color DFS)
+│   └── hashmap_final.hpp      # Separate-chaining FNV-1a HashMap (net name -> id)
+├── src/                       # Core simulator and analysis engine (zero STL containers)
+│   ├── Logic.hpp              # 4-valued (0/1/X/Z) + variadic + tri-state gate logic
+│   ├── ParseUtil.hpp          # C-string tokenizer and integer/error helpers
+│   ├── Parser.hpp / .cpp      # Two-pass .net netlist parser
+│   ├── SimParser.hpp / .cpp   # .stim parser with CLOCK and INIT directives
+│   ├── GraphAlgos.hpp / .cpp  # levelize() (Kahn) and findLoop() (3-color DFS)
+│   ├── TimingAnalyzer.hpp/.cpp# Longest-path DP STA (primary outputs + DFF.D paths)
+│   ├── SimState.hpp           # Shared net state, eval counter, stuck-at fault hook
+│   ├── LevelizedSim.hpp / .cpp# Compiled-order topological simulator (comb + DFF)
+│   ├── EventSim.hpp / .cpp    # Event-driven simulator (BinaryHeap & TimingWheel)
+│   ├── GlitchDetector.hpp/.cpp# Static-0 / static-1 logic hazard detector
+│   ├── FaultSim.hpp / .cpp    # Single stuck-at (SA0/SA1) fault simulator
+│   ├── VCDWriter.hpp / .cpp   # IEEE 1364 VCD waveform exporter for GTKWave
+│   └── main.cpp               # CLI entry point
+├── gui/                       # Optional Qt5 interactive schematic & waveform viewer
+│   ├── MainWindow.hpp / .cpp
+│   ├── SchematicView.hpp / .cpp
+│   ├── WaveformView.hpp / .cpp
+│   ├── SimRunner.hpp / .cpp
 │   └── main.cpp
-├── tests/
-│   ├── full_adder.net
-│   ├── full_adder.stim
-│   ├── ripple8.net
-│   ├── ripple8.stim
-│   ├── cla8.net
-│   ├── cla8.stim
-│   ├── counter.net
-│   ├── counter.stim
-│   ├── loop_error.net
-│   ├── loop_error.stim
-│   ├── test_ds.cpp
-│   ├── test_analysis.cpp
-│   ├── test_circuits.cpp
-│   └── expected/
-│       ├── demo_outputs.txt
-│       ├── full_adder.txt
-│       └── counter.txt
+├── tests/                     # Circuits, stimuli, expected results, tests & benchmarks
+│   ├── full_adder.{net,stim}
+│   ├── ripple8.{net,stim}, ripple8_sparse.stim
+│   ├── cla8.{net,stim}, cla8_sparse.stim
+│   ├── counter.{net,stim}, counter4.{net,stim}
+│   ├── glitch.{net,stim}, tribuf.{net,stim}, loop_error.{net,stim}
+│   ├── expected/
+│   ├── test_ds.cpp, test_analysis.cpp, test_circuits.cpp, test_sim.cpp
+│   └── bench_queues.cpp
 ├── tools/
-│   └── gen_adders.py
+│   └── gen_adders.py          # Generates tests/ripple8.net and tests/cla8.net
 └── docs/
-    └── DesignDocument.md
+    ├── DesignDocument.md
+    └── Verification.md
 ```
 
-## Circuit file format
+## Input File Formats
 
-A `.net` file uses one statement per line. `#` starts a comment.
+### Netlist (`.net`)
+One statement per line; `#` starts a comment; keywords are case-insensitive:
 
 ```text
-INPUT a b cin
+INPUT  a b cin
 OUTPUT sum cout
-XOR x1 2 a b
-XOR sum 2 x1 cin
+XOR    x1   2  a b
+XOR    sum  2  x1 cin
+AND    all3 2  a b cin      # variadic gates accept >= 2 inputs
+DFF    q    1  d clk        # pin 0 = D, pin 1 = CLK (rising-edge triggered)
+TRIBUF bus  1  data en      # pin 0 = DATA, pin 1 = EN (en=0 outputs Z)
 ```
 
-Gate statement format is `TYPE name delay input1 [input2]`. Supported combinational gates are `NOT`, `AND`, `OR`, `XOR`, and `NAND`. `DFF` has two inputs: pin 0 is D and pin 1 is CLK. Output declarations create output probes named internally with the `$out` suffix.
-
-A `.stim` file uses:
+### Stimulus (`.stim`)
 
 ```text
-<time> <primary-input-name> <value>
+<time> <primary-input> <0|1|X|Z>            # timed input transition
+CLOCK  <primary-input> <period> <cycles> [startTime]
+INIT   <dff-net> <0|1|X>                    # optional DFF initial state (default 0)
 ```
 
-Values are `0`, `1`, `X`, or `Z`. Times must be non-negative and non-decreasing. Several changes may share one timestamp.
-
-## Test coverage
-
-- `tests/test_ds.cpp`: FIFO tie-breaking for equal-time events, HashMap rehash, HashSet insert/remove/clear, and rejection of an already-driven graph pin.
-- `tests/test_analysis.cpp`: full-adder critical path, timing on a simple chain, combinational-loop detection, and VCD output behavior.
-- `tests/test_circuits.cpp`: full adder, 8-bit ripple adder, 8-bit carry-lookahead adder, structural counter parsing/timing, and rejection of `loop_error.net`.
-- `tests/expected/`: reference arithmetic outputs and counter behavior notes for the demo vectors.
-
-The 8-bit adders are generated by `tools/gen_adders.py` to reduce hand-written wiring mistakes.
-
-## Current limitations
-
-- The counter netlist is a structural sequential example. The parser and timing analyzer accept DFFs and treat DFF input edges as sequential boundaries, but DFF state transitions are not simulated.
-- The CLI currently reports timing and can replay input events into a VCD file; a complete gate-value simulation requires the simulator modules to be integrated.
-- `src/GraphAlgos.cpp` and older duplicate graph-algorithm files in the original archive are not part of the current Makefile build. The active timing analyzer uses its own Kahn topological pass.
-
-See [docs/DesignDocument.md](docs/DesignDocument.md) for architecture, data-structure choices, algorithms, and trade-offs. See [docs/Verification.md](docs/Verification.md) for the build/test results and current limitations.
+See [docs/DesignDocument.md](docs/DesignDocument.md) for architecture, complexity proofs, and design trade-offs, and [docs/Verification.md](docs/Verification.md) for verified test and benchmark tables.

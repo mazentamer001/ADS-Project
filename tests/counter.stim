@@ -1,5 +1,5 @@
-# Clock input transitions for the structural counter example.
-# The current simulator parses these events but does not yet update DFF state.
+# Clock input transitions for the 1-bit toggle counter example.
+# Rising edges at t = 5, 15, 25, 35 toggle q: 0 -> 1 -> 0 -> 1 -> 0.
 0 clk 0
 5 clk 1
 10 clk 0

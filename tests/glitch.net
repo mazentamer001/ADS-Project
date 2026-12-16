@@ -1,0 +1,11 @@
+# Unequal-delay logic hazard demo:
+#   y = (a AND b) OR (NOT(a) AND c) -> static-1 glitch when b=c=1 and a: 1->0
+#   z = a AND NOT(a)                -> static-0 glitch when a: 0->1
+INPUT  a b c
+OUTPUT y z
+
+NOT na 3 a
+AND t1 1 a b
+AND t2 1 na c
+OR  y  1 t1 t2
+AND z  1 a na
